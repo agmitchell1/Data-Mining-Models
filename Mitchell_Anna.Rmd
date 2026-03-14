@@ -1,0 +1,677 @@
+---
+title: "Knowledge Discovery and Data Viszalization (EBC1045) : EXAM"
+subtitle: "Tutorial Group 3"
+author: "Anna Mitchell <br>
+i6386985"
+date: "2024-12-17"
+output: 
+  rmdformats::material:
+  highlight: tango
+  code_folding: hide
+---
+# Preparing the data
+The first sets of code are there to prepare and load the data that will be needed for the analysis.
+```{r}
+setwd("~/Desktop")
+loan_data <- read.csv("~/Desktop/LoanData.csv")
+```
+
+The code allows us to create a random sample of the original data set with a reduced number of observations, (1000)
+```{r}
+set.seed(63869)
+loan_data <- loan_data[sample(nrow(loan_data), size = 1000),]
+```
+
+The code below clarifies the variables and shortens the names since the original ones where quite long.
+```{r}
+colnames(loan_data) <- c("age", "gender", "education", "income", "emp_exp", "home_own", "loan_amount", "loan_intent", "interest_r", "loan_perc", "credit_hist", "credit_score", "loan_default", "loan_status")
+print(colnames(loan_data))
+```
+ 
+The code loads the necessary libraries for the project. 
+```{r}
+library(rpart)
+library(rpart.plot)
+library(caret)
+library(ggplot2)
+library(corrplot)
+library(C50)
+```
+
+# 1. Getting to know the dataset {.tabset}
+## 1.1 Summary
+The code returns a summary of the dataset which provides a general overview and provides first insights into it. It displays the median and mean, for the numeric variables, as well as the length and class for the categorical ones. 
+```{r}
+summary(loan_data)
+```
+
+## 1.2 Structure
+The code returns the structure of the dataset. This allows us to get a first feel for the data and shows what the levels of the observations are. 
+```{r}
+str(loan_data)
+```
+
+## 1.4 Factor 
+Since the target variable is presented as an integer with values 1 and 0, means it is classified as "numerical" however the variable should rather be categorical with levels "Approved" and "Rejected". Therefore it is converted into a factor. This will allow the models to treat the variable as categorical data and not treat it as for example continuous numeric data. 
+```{r}
+loan_data$loan_status <- factor(loan_data$loan_status, 
+                                levels = c(0, 1), 
+                                labels = c("Rejected", "Approved"))
+str(loan_data$loan_status)
+```
+
+## 1.5 Categorical Variables
+The code allows us to specifically see which of the variables are categorical.
+```{r}
+categorical_variables <- names(loan_data)[sapply(loan_data, is.character)]
+print(categorical_variables)
+length(categorical_variables)
+```
+
+## 1.6 Numerical Variables
+This allows us to see which of the variables are numerical and sums up the number of them.
+```{r}
+numeric_variables <- loan_data[, sapply(loan_data, is.numeric)]
+print(names(numeric_variables))
+length(numeric_variables)
+
+numeric_variables2 <- loan_data[, sapply(loan_data, is.integer)]
+print(names(numeric_variables2))
+length(numeric_variables2)
+```
+
+It is important to finally double check the newly split data, to make sure that the split actually separates the variables into numerical and categorical data. <br> 
+From looking at the structure we know that there are some variables as integers and some as numbers. To check which ones fall under which, we can filter by using is.numeric and is.integer. By comparing the two outputs, we can see that only "person_emp_exp" and "credit_score"" are integers. The rest of the numerical variables are float variables. (real numbers)
+
+## 1.7 Normalizing
+The code below normalizes the data which makes it easier to visualize for example in histograms. Since for example age and income have very different ranges, it is important to normalize in these cases in order to compare them more easily. 
+```{r}
+normalize <- function(x) {
+  (x - min(x)) / (max(x) - min(x))}
+num_norm <- as.data.frame(lapply(numeric_variables, normalize))
+summary(num_norm)
+```
+
+## 1.8 Missing Values
+The code checks if the data set has any missing values in it. Since it returns as FALSE, we can conclude that the data set is complete and we can start our analysis. 
+```{r}
+any(is.na(loan_data))
+```
+
+# 2. Exploring the dataset {.tabset}
+## 2.1 Distribution of Loan Status
+The code prints a bar plot of the distribution of the target variable and clearly visualizes the difference between the Accepted and Rejected status. It is important to keep the uneven distribution in mind, since it may later affect the power of the models. There aren't many accepted loans therefore the information to go off on is very limited. 
+```{r}
+ggplot(loan_data, aes(x = (loan_status), fill = (loan_status))) +
+  geom_bar() +
+  labs(
+    title = "Distribution of Loan Approval Status",
+    x = "Approved or Rejected",
+    y = "Count",
+    fill = "Loan Status"
+  ) +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) +
+  theme_minimal()
+```
+
+
+
+## 2.2 Normal Outliers
+The code allows us to look for outliers in the dataset. The threshold of 1.5 was chosen and is commonly used for outliers and based on the Tukey's fences which strikes a balance between being too strict and too lenient. 
+```{r}
+outliers <- sapply(num_norm, function(col) {
+  Q1 <- quantile(col, 0.25, na.rm = TRUE)
+  Q3 <- quantile(col, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  sum(col < (Q1 - 1.5 * IQR) | col > (Q3 + 1.5 * IQR), na.rm = TRUE)})
+print(outliers)
+```
+
+Next, a boxplot is shown of all the variables and their outliers. It is clear that all variables have almost prominent outliers however to further determine which of them have extreme outliers, the same process is used with a different threshold. 
+```{r}
+outliers_d <- num_norm
+
+boxplot(outliers_d, 
+        main = "Box Plots of all Variables with Outliers",
+        col = "skyblue2",
+        las = 2,  
+        ylab = "Values",
+        outline = TRUE,
+        cex.axis = 0.7)
+```
+
+The boxplots displayed above are of all variables with outliers. This is interesting to check how the data is distributed and how many outliers a variable might have. However to further investigate the outliers and determine the variables with outliers that are extremely noticeable, another code is needed. 
+
+## 2.3 Extreme Outliers
+For this code, a threshold of 3 is chosen to determine only variables with extreme outliers. The code shows those to be as follows:
+```{r}
+extreme_outliers <- sapply(num_norm, function(col) {
+  Q1 <- quantile(col, 0.25, na.rm = TRUE)
+  Q3 <- quantile(col, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  sum(col < (Q1 - 3 * IQR) | col > (Q3 + 3 * IQR), na.rm = TRUE)
+})
+print(extreme_outliers)
+```
+We can then delete those without extreme outliers which leaves us with the boxplot below. 
+```{r} 
+outliers_e <- num_norm
+outliers_e$loan_amount <- NULL
+outliers_e$interest_r <- NULL
+outliers_e$loan_perc <- NULL
+outliers_e$credit_score <- NULL
+
+boxplot(outliers_e,
+        main = "Box Plots of Variables with Extreme Outliers",
+        col = "skyblue2",
+        las = 2,  
+        ylab = "Values",
+        outline = TRUE,
+        cex.axis = 0.7)
+```
+The box plot shows the prominent outliers of the four variables age, income, employee experience and credit history. The data was normalized before so they are comparable. The age variable shows many outliers but the IQR's are quite close. This suggests most values are clustered together with extreme ones outside of the whiskers. Looking at the actual data shows that the outliers are legitimate values with the highest age being 60 years which is quite a bit away from the mean of 27 years, as seen in the structure of the variables. Most people asking for a loan are therefore presumably in their mid twenties and thirties. <br>
+The median income of about $70,000 is very low compared to the highest one. Income has by far the most outliers which indicates a large spread of the data. <br>
+The employee experience also has a quite slow IQR range and significant outliers. This is similar to age which is logical since those people that are older, usually have a very high amount of employee experience. <br>
+Lastly, credit history has some outliers and a very low median. This indicates that most people don't have a long credit history. <br>
+To further analyse the relationships the next part will focus more deeply on the influence of the explanatory variables on the target variable loan status.  
+
+# 3. Correlations {.tabset}
+## 3.1 Correlation Plot
+The code performs a correlation analysis in regards to the target variable. To begin, loan status has to be converted into a numerical variable in order to use it in a corr plot. Below is displayed the corrplot in regard to Loan Status. 
+```{r}
+numeric_variables$target_var <- ifelse(loan_data$loan_status == "Approved", 1, 0)
+cor_matrix <- cor(numeric_variables)
+
+corrplot(cor_matrix, method = "number", type = "upper", tl.col = "darkblue", tl.srt = 45)
+options(scipen = 999)
+```
+As the correlation plot clearly shows, there are four variables that have a mentionable impact on the target variable. Firstly, income has the only negative influence which indicates that the lower the income is, the more likely someone is to be accepted for a loan. Furthermore, the loan amount has a positive impact as well as the interest rate and loan percentage of the income. This means that if these increase, the likelihood for a loan approval increases as well. <br>
+There are no correlations between multiple other variables that are too high and might interrupt the analysis, apart from age and employee experience. However, since both don't have a noticeable impact on loan status, this can be disregarded. 
+
+## 3.2 Bivariate Analysis
+```{r}
+plot(loan_data$income, 
+     loan_data$loan_amount,
+     xlim = c(0, 700000), 
+     ylim = c(0, 35000),
+     xlab = "Income", 
+     ylab = "Loan Amount", 
+     main = "Scatterplot of Income and Loan Amount",
+     col = ifelse(loan_data$loan_status == "Rejected", "skyblue2", "palegreen3"))
+legend("topright", 
+       legend = c("Rejected", "Accepted"), 
+       col = c("skyblue2", "palegreen3"),
+       pch = 1,
+       title = "Loan Status")
+```
+At first glance, the scatterplot of Loan amount and Income, colored by Loan Status seems strange. The higher ones income is, the more likely it is for the loan to be rejected. However in theory this would seem unusual since someone who earns more should have a greater ability to repay the loan. This case is the same as in the correlation plot which hints to the need to further investigate the effects of different variables on the loan status. 
+
+```{r}
+plot(loan_data$interest_r, 
+     loan_data$loan_perc,
+     xlim = c(5, 20), 
+     ylim = c(0, 1),
+     xlab = "Interest Rate", 
+     ylab = "Loan Percentage ", 
+     main = "Scatterplot of Interest Rate and Loan Percentage",
+     col = ifelse(loan_data$loan_status == "Rejected", "skyblue2", "palegreen3"))
+legend("topright", 
+       legend = c("Rejected", "Accepted"), 
+       col = c("skyblue2", "palegreen3"),
+       pch = 1,
+       title = "Loan Status")
+```
+This scatterplot shows the relationship between loan percentage of the income and the interest rate. Firstly, one can tell that the interest rates mainly range from 5-15%. From the graph we can read that the loan is more likely to be approved if the interest rate and the percentage the loan is of the income is higher. The interest rate is what one has to pay back to the bank and the higher it is, the more money the bank gets. Therefore it is plausible that these loans are more frequently accepted by the bank. The same goes with the loan percentage, the higher this is, the more money the bank will receive.  
+
+## 3.3 Icome
+```{r}
+boxplot(income ~ loan_status, data = loan_data, 
+        main = "Income vs Loan Status", 
+        xlab = "Loan Status", ylab = "Income", 
+        col = c("palegreen3", "skyblue2"))
+```
+This trend of higher income people being rejected for a loan is also shown in the box plot of income and loan status alone. This might indicate that there is a different variable which has a significant influence on the loan status of someone, contradicting the general assumption that people with higher income are more likely to be accepted for a loan. 
+
+## 3.4 Loan Amount
+```{r}
+boxplot(loan_amount ~ loan_status, data = loan_data, 
+        main = "Loan Amount vs Loan Status", 
+        xlab = "Loan Status", ylab = "Loan Amount", 
+        col = c("palegreen3", "skyblue2"))
+```
+These boxplots show the relationship between loan amount and the status. One can see that the median of the rejected loan amounts is lower than the one of the approved. Furthermore, the IQR range is higher for the approved loans which means that the range of accepted loan request is broader than those rejected ones. The outliers for the rejected loans show a few very high requests hat have been denied. This is plausible since higher loans mean higher interest and principal and not everyone is able to pay that sum back.
+
+## 3.5 Interest Rate
+```{r}
+boxplot(interest_r ~ loan_status, data = loan_data, 
+        main = "Interest Rate vs Loan Status", 
+        xlab = "Loan Status", ylab = "Interest Rate", 
+        col = c("palegreen3", "skyblue2"))
+```
+The boxplot for interest rate shows no outliers and clear difference in the approved and rejected loans. The median for approved loans is higher than the one for rejected. This is likely due to the bank preferring higher interest rates since it increases the profitability for them as well as serve as a way to compensate for risks for example if someone defaults on a loan. 
+
+```{r}
+ggplot(data = loan_data) +
+  geom_histogram(aes(x = interest_r, 
+                fill = loan_status),
+                bins = 30, 
+                position = "fill", color = "white") + 
+  scale_x_continuous("Interest Rate") +
+  scale_y_continuous("Percentage") +
+  guides(fill = guide_legend(title = "Loan Status")) +
+  scale_fill_manual(values = c("palegreen3", "skyblue2"))+
+  theme_minimal()
+```
+The histogram is an additional way to visualize the distribution of the interest rates to better understand exactly which ones where accepted. The graph tells us that almost every interest rate from 17% upwards was accepted. On the other hand, anything below 15% has a very low chance of being accepted. This connected with the boxplot provides valuable information about the loan status. 
+
+## 3.6 Loan Amount as a Percentage of Incom
+```{r}
+boxplot(loan_perc ~ loan_status, data = loan_data, 
+        main = "Loan Amount as Percentage of Income vs Loan Status", 
+        xlab = "Loan Status", ylab = "Percentage", 
+        col = c("palegreen3", "skyblue2"))
+```
+Lastly, we will be looking at the loan percentage of the income and how the variable is distributed. Similar to interest rate, the median for the accepted loans is higher again, revealing a trend for the banks. The lower percentages are often times rejected since they aren't as beneficial to bank. There are a few outliers that requested higher percentages however these were likely rejected due to other factors. 
+
+# 4. Frequency Table {.tabset}
+## 4.1 Loan Status by Gender
+```{r}
+cross_tab_g <- table(loan_data$loan_status, loan_data$gender)
+print(cross_tab_g)
+
+plot_data <- as.data.frame(cross_tab_g)
+ggplot(plot_data, aes(x = Var2, y = Freq, fill = Var1)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Loan Status by Gender",
+       x = "Gender",
+       y = "Count",
+       fill = "Loan Status") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) + # Custom colors
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Looking at the barplot of gender in regard to the loan status, we can see that the distribution is very similar, both males and females were accepted for 102/104 times, indicating that gender doesn't seem to have a significant impact on the status. It is notable that more males request a loan however not by a lot. 
+
+## 4.2 Loan Status by Education
+```{r}
+cross_tab_e <- table(loan_data$loan_status, loan_data$education)
+print(cross_tab_e)
+
+plot_data <- as.data.frame(cross_tab_e)
+ggplot(plot_data, aes(x = Var2, y = Freq, fill = Var1)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Loan Status by Education",
+       x = "Education",
+       y = "Count",
+       fill = "Loan Status") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) + # Custom colors
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+The barplot and frequency table show that higher education might improve someones chance to be accepted. Almost 40% of Master were approved while only about 20% of associates were approved. The doctorate indicates that 50% get accepted however there are so few observations which makes it impossible to generalize. 
+
+## 4.3 Loan Status by Home Ownership
+```{r}
+cross_tab_o <- table(loan_data$loan_status, loan_data$home_own)
+print(cross_tab_o)
+
+plot_data <- as.data.frame(cross_tab_o)
+ggplot(plot_data, aes(x = Var2, y = Freq, fill = Var1)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Loan Status by Home Ownership",
+       x = "Home Ownership",
+       y = "Count",
+       fill = "Loan Status") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+From the barplot, we can also see that mortgage holders are most likely to be declined for a loan. This can track back to the fact that they already have large financial commitments, which makes them a higher risk for any further loans. Furthermore, renters have a higher approved rate. One would think that renters have lower financial stability compared to homeowners, making them more likely to be rejected for loans. However, the rejection rate for homeowners is clearly higher than the approval rate. This suggests that, despite owning property, homeowners in this dataset might still have other factors (e.g., loan default, income, or credit history) that contribute to their loan rejections. This could imply that owning a home does not guarantee loan approval, and other financial factors might be more critical in the decision-making process for loan approvals. 
+
+## 4.4 Loan Status by Loan Intent
+```{r}
+cross_tab_i <- table(loan_data$loan_status, loan_data$loan_intent)
+print(cross_tab_i)
+
+plot_data <- as.data.frame(cross_tab_i)
+ggplot(plot_data, aes(x = Var2, y = Freq, fill = Var1)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Loan Status by Loan Intent",
+       x = "Intent",
+       y = "Count",
+       fill = "Loan Status") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) + # Custom colors
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Looking at the variable intent in regard to loan status, we can see that in general the approval rate is very low. It seems to be the lowest for education and the highest for medical. Its also quite high for dept consolidation. This means that if a loan is requested due to these to factors, it is more likely to be accepted. On the other hand, loans reqeusted for venture, personal, or education are most likely to be rejected. 
+
+## 4.5 Loan Status by Loan Default
+```{r}
+cross_tab_d <- table(loan_data$loan_status, loan_data$loan_default)
+print(cross_tab_d)
+
+plot_data <- as.data.frame(cross_tab_d)
+ggplot(plot_data, aes(x = Var2, y = Freq, fill = Var1)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Loan Status by Loan Default",
+       x = "Default",
+       y = "Count",
+       fill = "Loan Status") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Approved" = "palegreen3", "Rejected" = "skyblue2")) + # Custom colors
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Lastly, we will be looking at the relationship between loan default and loan status. Here we have a very clear relationship on the target variable. If a person has defaulted on a loan before, we can say with maximum certainty, that they will be rejected for a future loan request. This is logical since someone how has defaulted on a loan before cost the financial institution a lot of money and therefore they are not willing to take that chance again. On the other hand if someone hasn't defaulted yet, different factors seem to play a role in whether or not the loan will be approved. 
+
+# Brief Summary of EDA
+The EDA process provided a deep insight into the data, we checked for the missing values, performed the correlation analysis which helped to determine the variables that should be included in the creation of the model, to predict whether the customer should be approved or rejected. The frequency tables were also informative for gaining insight into the distribution of the population throughout the categories. Further the barplots and boxplots, were useful to determine which categories have the highest or lowest chance of being accepted for a loan. However, without a model, we cannot draw conclusions to predict whether the customer will be accepted or not; we can only infer. Thus, for more precision, the next section will focus on creating models to help the bank predict whether or not to approve their clients.
+ 
+# 5. Training and Testing Dataset {.tabset}
+
+## 5.1 Partitioning the Data
+Before we are able to create the models, we have to partition the dataset into a testing and training set. This will enable us to train the models on a part of the original set and then test their performance on the remaining testing set. 0.7 was chosen because it leaves a large enough part to test the models on however still offers enough observations to create a well predicting model. 
+```{r}
+train <- createDataPartition(loan_data$loan_status, p = 0.7, list = FALSE)
+
+train_set <- loan_data[train, ]
+test_set <- loan_data[-train, ]
+
+cat("Train Set Rows:", nrow(train_set))
+cat("Test Set Rows:", nrow(test_set))
+```
+
+## 5.2 Unrelevent Variables
+From the Correlation analysis and the frequency tables, we were able to see which variables have a significant impact on our target variable loan status. In order to only include relevant variables in the model building process, variables with little to now influence on the target variable will be disregarded. The variables with a correlation below 0.1 will be deleted, as well as gender.
+```{r}
+train_set$age <- NULL
+train_set$emp_exp <- NULL
+train_set$credit_hist <- NULL
+train_set$credit_score <- NULL
+train_set$gender <- NULL
+
+test_set$age <- NULL
+test_set$emp_exp <- NULL
+test_set$credit_hist <- NULL
+test_set$credit_score <- NULL
+test_set$gender <- NULL
+```
+
+## 5.3 Validate Target Variable
+The hypothesis for validating the split of the data in regard to the target variable is as follows: <br> 
+H0: The distribution of the target variable (loan_status) is the same between the training set and the test set.<br>
+HA: The distribution of the target variable (loan_status) is different between the training set and the test set.
+```{r}
+table(loan_data$loan_status)
+table(train_set$loan_status)
+
+table(test_set$loan_status)
+ggplot() +
+  geom_bar(data = train_set, aes(x = loan_status, fill = "Training Data"), alpha = 0.5) +
+  geom_bar(data = test_set, aes(x = loan_status, fill = "Testing Data"), alpha = 0.5) +
+  scale_fill_manual(values = c("palegreen3", "skyblue2")) +
+  labs(title = "Loan Status Distribution in Training and Test Sets", 
+       x = "Loan Status", y = "Count")+
+  theme_minimal()
+```
+The barplot shows the distribution of the testing and training data in the rejected and approved parts of the data. As we can see, the variable is split almost perfectly down the middle. Therefore we can continue looking at the explanatory variables. 
+
+## 5.4 Validate Categorical Data {.tabset}
+The hypothesis for validating the split of the data for the categorical variables is as follows: <br>
+H0: The distribution of of loan defaults is the same between the training set and the test set.<br>
+HA: The distribution of loan defaults is different between the training set and the test set.
+
+### 5.4.1 Education
+```{r}
+train_table <- table(train_set$education)
+test_table <- table(test_set$education)
+combined_table <- rbind(train_table, test_table)
+rownames(combined_table) <- c("Training Data", "Testing Data")
+
+chisq_test <- chisq.test(combined_table)
+print(chisq_test)
+chisq_test$expected
+```
+Since the p-value is 0.35, which is much greater than 0.05, we fail to reject the null hypothesis. Therefore there is no statistically significant association between the categorical variable in the combined table and an even distributions for education is suggested. The warning appears due to the limited observations of the level "Doctorate". This might affect the chi square test however, since the p-value is quite high it should not make a noticeable difference. 
+
+### 5.4.2 Home Ownership
+```{r}
+train_table <- table(train_set$home_own)
+test_table <- table(test_set$home_own)
+combined_table <- rbind(train_table, test_table)
+rownames(combined_table) <- c("Training Data", "Testing Data")
+
+chisq_test <- chisq.test(combined_table)
+print(chisq_test)
+chisq_test$expected
+```
+Since the p-value is 0.30, which is much greater than 0.05, we fail to reject the null hypothesis. Therefore there is no statistically significant association between the categorical variable in the combined table and an even distributions for home ownership is suggested. The warning appears due to the limited observations of the level "other". This might affect the chi square test however, since the p-value is quite high it should not make a noticeable difference. 
+
+### 5.4.3 Loan Intent
+```{r}
+train_table <- table(train_set$loan_intent)
+test_table <- table(test_set$loan_intent)
+combined_table <- rbind(train_table, test_table)
+rownames(combined_table) <- c("Training Data", "Testing Data")
+
+chisq_test <- chisq.test(combined_table)
+print(chisq_test)
+```
+Since the p-value is 0.42, which is much greater than 0.05, we fail to reject the null hypothesis. Therefore there is no statistically significant association between the categorical variable in the combined table and an even distributions for loan intent is suggested. 
+
+### 5.4.4 Loab Default
+```{r}
+train_table <- table(train_set$loan_default)
+test_table <- table(test_set$loan_default)
+combined_table <- rbind(train_table, test_table)
+rownames(combined_table) <- c("Training Data", "Testing Data")
+
+chisq_test <- chisq.test(combined_table)
+print(chisq_test)
+```
+Since the p-value is 0.93, which is much greater than 0.05, we fail to reject the null hypothesis. Therefore there is no statistically significant association between the categorical variable in the combined table and an even distributions for loan default is suggested.
+
+## 5.5 Validate Numerical Data {.tabset}
+The variables that will be used in the model building process are tested to determine wherther or not the split was successful. 
+The hypothesis for validating the split of the data for the numerical variables is as follows: <br>
+H0: The mean of the variable in the training set is the same as the mean of the variable in the test set. <br>
+HA: The mean of the variable in the training set is different from the mean of the variable in the test set.
+
+### 5.5.1 Income
+```{r}
+t_test_resultm <- t.test(train_set$income, test_set$income)
+t_test_resultm$p.value
+```
+The p-value of the t-test is, with 0.83, higher than the significance level of 0.05. Therefore we fail to reject the null hypothesis. This proves that there is no significant difference between the variable in the two datasets, which is a good indication of a proper data split.
+
+### 5.5.2 Loan Amount
+```{r}
+t_test_resultm <- t.test(train_set$loan_amount, test_set$loan_amount)
+t_test_resultm$p.value
+```
+The p-value of the t-test is, with 0.96, higher than the significance level of 0.05. Therefore we fail to reject the null hypothesis. This proves that there is no significant difference between the variable in the two datasets, which is a good indication of a proper data split.
+
+### 5.5.3 Interest Rate
+```{r}
+t_test_resultm <- t.test(train_set$interest_r, test_set$interest_r)
+t_test_resultm$p.value
+```
+The p-value of the t-test is, with 0.29, higher than the significance level of 0.05. Therefore we fail to reject the null hypothesis. This proves that there is no significant difference between the variable in the two datasets, which is a good indication of a proper data split.
+
+### 5.5.4 Loan Percentage
+```{r}
+t_test_resultm <- t.test(train_set$loan_perc, test_set$loan_perc)
+t_test_resultm$p.value
+```
+The p-value of the t-test is, with 0.73, higher than the significance level of 0.05. Therefore we fail to reject the null hypothesis. This proves that there is no significant difference between the variable in the two datasets, which is a good indication of a proper data split. <br>
+
+To conclude, we can say that the partitioning of the data was successful, since all test confirmed that there is no significant difference in the training and testing set. 
+
+## 5.6 Normalizing
+The code below then normalizes the numerical variables that will be included in the analysis. 
+```{r}
+train_num <- train_set[, sapply(train_set, is.numeric)]
+normalize <- function(x) {(x - min(x)) / (max(x) - min(x))}
+train_norm <- as.data.frame(lapply(train_num, normalize))
+
+test_num <- test_set[, sapply(test_set, is.numeric)]
+normalize <- function(x) {(x - min(x)) / (max(x) - min(x))}
+test_norm <- as.data.frame(lapply(test_num, normalize))
+```
+
+# 6. Models {.tabset}
+## 6.1 Linear Model
+The first model is a linear model. This can be used to create a regression line that allows us to understand the contribution of the variables towards the target variable. 
+```{r}
+train_norm$loan_status <- as.numeric(train_set$loan_status)
+test_norm$loan_status <- as.numeric(test_set$loan_status)
+
+lm <- lm(loan_status ~ .,
+   data = train_norm)
+summary(lm)
+```
+The summary of the model shows us an adjusted r squared of 0.27 which means that about 30% of the variability in the target variable can be explained through the explanatory variables. This r squared is quite low however a realistic r squared is usually between 0.2 - 0.5 so it falls in between the range. It's not a perfect model however perfect scores of 0.7 or higher are quite hard to achieve in real world circumstances. <br>
+Looking at the coefficients, we can see that loan amount actually has a negative influence on the status which means if the other variables are held constant, for every one increase in the loan amount, the chance for an approval decreases by 0.6. 
+```{r}
+predictions1 <- predict(lm, train_norm)
+predictions_c1 <- ifelse(predictions1 >= 1.5, "Approved", "Rejected")
+target1 <- ifelse(train_norm$loan_status == 2, "Approved", "Rejected")
+
+conf_matrix <- confusionMatrix(as.factor(predictions_c1), as.factor(target1))
+accuracy <- conf_matrix$overall['Accuracy']
+print(accuracy)
+```
+
+```{r}
+predictions2 <- predict(lm, test_norm)
+predictions_c2 <- ifelse(predictions2 >= 1.5, "Approved", "Rejected")
+target2 <- ifelse(test_norm$loan_status == 2, "Approved", "Rejected")
+
+confusionMatrix(as.factor(predictions_c2), as.factor(target2))
+conf_lm <- confusionMatrix(as.factor(predictions_c2), as.factor(target2))
+```
+We then predict the target variable with the model and create a confusion matrix to evaluate the performance. We can see that the model has an overall accuracy of 0.82 which is quite high. However looking at the sensitivity and specificity, there is a noticeable difference. The model apparently has difficulties predicting the true positive rate, which measures the proportion of actual "Approved" loans that were correctly identified. It missclassifies the majority with only 15% being predicted correctly. Furthermore, the p-value for the accuracy is 0.14 which indicates that the model actually isn't much better than simply predicting the majority class. <br>
+Comparing the accuracies of the two sets shows us that the model isn't overfitting however since the sensitivity is so low, it isn't doing the best job at performing. 
+
+## 6.2 Cart Decision Tree
+Looking at the second model, a decision tree, we first log transform the two variables income and loan amount since they have a very large range compared to the others. Then the three is created. 
+```{r}
+train_set$income <- log(train_set$income + 1) 
+train_set$loan_amount <- log(train_set$loan_amount + 1)
+
+carr <- rpart(loan_status ~ ., data = train_set, method = "class")
+rpart.plot(carr, type = 2, main = "CART Decision tree for Loan Status")
+```
+A decision tree is usually easy to read for anyone, even without much knowledge in the data mining branch. Reading the tree, we can see that for example someone who hasn't defaulted on a loan, has a loan percentage above 0.21, and doesn't own or have a mortgage, has a probability of 91% of being approved for a loan. They would make up about 9% of the whole data set. 
+
+```{r}
+predictions1 <- predict(carr, train_set, type = "class")
+
+conf_matrix <- confusionMatrix(as.factor(predictions1), as.factor(train_set$loan_status))
+accuracy <- conf_matrix$overall['Accuracy']
+print(accuracy)
+```
+
+```{r}
+predictions2 <- predict(carr, test_set, type = "class")
+
+confusionMatrix(as.factor(predictions2), as.factor(test_set$loan_status))
+conf_carr <- confusionMatrix(as.factor(predictions2), as.factor(test_set$loan_status))
+```
+The confusion matrix again is used to evaluate the model and with an accuracy of 0.89 it is quite good. Additionally, the model is better at handling the unevenly distributed dataset with the specificity only being 0.56. Comparing the accuracy of the training set (0.92) to the one of the testing set (0.89) doesn't show a significant difference which symbolizes that there is almost no overfitting and the CART model is not memorizing the training set. However it is important to note that this model actually has difficulties predicting the rejected class and not the approved class. Still, this model would be useful since we want to predict which loans are going to be approved since this is less likely. 
+
+## 6.3 C5.0 Tree
+Lastly, we will be looking at a C5.0 tree. To begin, the categorical variables are transformed into factors which will make it easier to work with them. Then the first tree is generated. 
+```{r}
+train_set$education <- as.factor(train_set$education)
+train_set$home_own <- as.factor(train_set$home_own)
+train_set$loan_intent <- as.factor(train_set$loan_intent)
+train_set$loan_default <- as.factor(train_set$loan_default)
+
+c45_model <- C5.0(loan_status ~ .,
+  data = train_set)
+plot(c45_model)
+var_importance <- C5imp(c45_model)
+print(var_importance)
+```
+Since this tree is very large and messy, the importance of the variables is printed which tells us which variables are used the most. We can then create a second model that only uses the important variables. This is displayed below:
+```{r}
+c45_model <- C5.0(loan_status ~ loan_default + loan_perc + interest_r + income,
+  data = train_set, trials = 20)
+plot(c45_model)
+```
+The model shows us that for example if someone has defaulted on a loan before, there is no chance that they will be approved for a loan. On the other hand if they haven't defaulted and the percentage of the loan is larger than 0.2 They have an 80% chance of being accepted. This is very similar to the cart tree. The C5.0 tree is also quite easy to read however it is not always as clear as the cart tree. <br>
+To evaluate the performance, a confusion matrix is used:
+```{r}
+predictions1 <- predict(c45_model, train_set, type = "class")
+conf_matrix <- confusionMatrix(predictions1, train_set$loan_status)
+accuracy <- conf_matrix$overall['Accuracy']
+print(accuracy)
+```
+
+```{r}
+predictions2 <- predict(c45_model, test_set, type = "class")
+confusionMatrix(predictions2, test_set$loan_status)
+conf_C5.0 <- confusionMatrix(predictions2, test_set$loan_status)
+```
+The confusion matrix shows that this model has the highest accuracy, 0.90, of all models. Overall, this model performs very well, also predicting the accepted loans very well. The balanced accuracy which takes both the sensitivity and specificity into account, is also very good (0.80). This looks very promising however to make sure the model doesn't overfit, we have to further test its accuracy and predictive power. We can do this by comparing the two accuracies of the training and testing set. Since there is not a significant difference between 0.92 for the training set and 0.90 for the testing set, we can conclude that there is almost no overfitting and the C5.0 tree is not memorizing the training set. <br>
+
+To finally compare all three models, a new metrix, the F1 score is used.
+
+
+# 7. Evaluation of the performance 
+To evaluate the models, we chose the F1 score which provides a balance between the precision and recall of the model. Since the accuracies were quite good for all models, we wanted to double check if they actually worked well. 
+```{r}
+conf_lm$overall["Accuracy"]
+conf_carr$overall["Accuracy"]
+conf_C5.0$overall["Accuracy"]
+```
+
+```{r}
+precision_lm <- conf_lm$byClass["Precision"]
+precision_c <- conf_carr$byClass["Precision"]
+precision_5 <- conf_C5.0$byClass["Precision"]
+
+recall_lm <- conf_lm$byClass["Recall"]
+recall_c <- conf_carr$byClass["Recall"]
+recall_5 <- conf_C5.0$byClass["Recall"] 
+
+f1_score_lm <- 2 * ((precision_lm * recall_lm) / (precision_lm + recall_lm))
+f1_score_lm
+f1_score_c <- 2 * ((precision_c * recall_c) / (precision_c + recall_c))
+f1_score_c
+f1_score_5 <- 2 * ((precision_5 * recall_5) / (precision_5 + recall_5))
+f1_score_5
+```
+As we can see, the F1 score for the first model drastically decreased confirming the previous assumption of it having difficulties dealing with the imbalanced dataset. The F1 score is especially useful for cases like this which is why we chose it as an evaluation matrix for our models. <br>
+The other two models actually perform very well with scores of about 0.94. This might seem unrealistic and hint towards the models overfitting however the confusion matrices and the F1 score provide very good feedback. Furthermore, both models are pruned to avoid overfitting as well. 
+
+# 8. Summary & Conclusion
+This analysis aimed to build and compare different data mining models, focusing on our target variable loan status. Beforehand, the data was cleaned and prepared, including checking for missing values, as well as getting to know the dataset better. 
+We normalized our subset of the data, and checked for outliers. Then the variables were analysed for correlations and connections to the target variable and finally the subset containing 1000 observations was divided into training and testing set. The training set consisting of 70% and the other 30% of the observations in the subset being allocated to the testing set. <br> 
+The models chosen were a liner model, a cart decision tree as well as a C5.0 tree. Their accuracies were tested. To further gain insight of the model's true performance we performed the F1 score metric, using precision and recall. After using this metric, we could observe that the F1 score was visibly lower for the linear model compared to the other two models. 
+
+In conclusion, we can say that the cart model and the C5.0 model perform best over all. The accuracy measures the predictive power of the model and we use the F1 score to further evaluate it. This gives us F1 scores of 0.94 which are very higher. There is always the possibility for light overfitting of the models due to the high scores however after performing a confusion matrix as well as the F1 score and the accuracy staying relatively constant, we can conclude that the models predictive powers are actually very promising. The models therefore predict the loan status correctly about 94% of the time. To further evaluate the models one could perform cross-validation or further tune the models. 
+
+The models created can be very useful for banks, especially in understanding customer behavior, predicting loan outcomes, and improving decision-making processes. They can determine, whether they should approve or reject a loan, based on the different features of the client. For example, by using the C5.0 tree, the banks can automate the loan approval process which would save them time and reduce human error. Furthermore, the models will help the banks to understand which features of a clients affect loan default and the approval the most. <br>
+Adjusting the tree could also allow the banks to detect fraudulent applications. This could save them a lot of time and money. In general, the models are able to provide the bank with a lot of valuable information. They are able to automate and optimize the loan-related processes as well as improve their credit risk assessments and create personalized customer targeting. 
+The evaluation metrics used, ensure that the bank can continuously monitor and fine-tune its models to make the best decisions about the loan status of a customer.
+
+
+# 9. Bibiliography
+
+[Larose and Larose, 2014] Larose, D. T. and Larose, C. D. (2014). Discovering knowledge in data: an introduction to data mining, volume 4. John Wiley & Sons.
+
+
+### End of Document
+
+#### Mitchell, Anna (i6386985)
+
+#### Tutor: Freija van Lent
+
+
